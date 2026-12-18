@@ -8,32 +8,45 @@
 import UIKit
 import RxSwift
 import Photos
+#if SWIFT_PACKAGE
+import Synchronization
+#endif
 
 class XYZPhotoWriter {
     enum Errors: Error {
       case couldNotSavePhoto
     }
     
-    static func save(_ image: UIImage) -> Observable<String> {
-      return Observable.create { observer in
-
-          var savedAssetId: String?
-          PHPhotoLibrary.shared().performChanges({
-              let request = PHAssetChangeRequest.creationRequestForAsset(from: image)
-              savedAssetId = request.placeholderForCreatedAsset?.localIdentifier
-              
-          }, completionHandler: { success, error in
-              DispatchQueue.main.async {
-                if success, let id = savedAssetId {
-                  observer.onNext(id)
-                  observer.onCompleted()
+    nonisolated static func save(_ image: UIImage) -> Observable<String> {
+        Observable<String>.create { observer in
+            #if SWIFT_PACKAGE
+            let savedAssetId = Mutex<String?>(nil)
+            #else
+            var savedAssetId: String?
+            #endif
+            PHPhotoLibrary.shared().performChanges({
+                let request = PHAssetChangeRequest.creationRequestForAsset(from: image)
+                let identifier = request.placeholderForCreatedAsset?.localIdentifier
+                #if SWIFT_PACKAGE
+                savedAssetId.withLock { $0 = identifier }
+                #else
+                savedAssetId = identifier
+                #endif
+            }, completionHandler: { success, error in
+                #if SWIFT_PACKAGE
+                let identifier = savedAssetId.withLock { $0 }
+                #else
+                let identifier = savedAssetId
+                #endif
+                if success, let identifier {
+                    observer.onNext(identifier)
+                    observer.onCompleted()
                 } else {
-                  observer.onError(error ?? Errors.couldNotSavePhoto)
+                    observer.onError(error ?? Errors.couldNotSavePhoto)
                 }
-              }
-          })
-          return Disposables.create()
-      }
+            })
+            return Disposables.create()
+        }.observe(on: MainScheduler.instance)
     }
 }
  

@@ -1,3 +1,5 @@
+import UIKit
+
 
 
 import RxSwift
@@ -7,6 +9,10 @@ import RxCocoa
 public struct XYZCompressionProgress {
    public let progress: CGFloat // 压缩进度百分比
    public let compressedData: Data? // 最终压缩的图片数据
+   nonisolated init(progress: CGFloat, compressedData: Data?) {
+       self.progress = progress
+       self.compressedData = compressedData
+   }
 }
 
 public class XYZImageCompressor {
@@ -27,51 +33,30 @@ public class XYZImageCompressor {
            return Observable.just(XYZCompressionProgress(progress: 1.0, compressedData: nil))
        }
        
-       return Observable<XYZCompressionProgress>.create { observer in
-           DispatchQueue.global(qos: .background).async {
-               let targetSizeInBytes = targetSizeInKB * 1024
-               var compressionQuality: CGFloat = 1.0
-               var imageData = validImage.jpegData(compressionQuality: compressionQuality)
-               
-               // 检查初始压缩数据是否可用
-               guard imageData != nil else {
-                   print("无法获取初始压缩数据，返回 nil")
-                   observer.onNext(XYZCompressionProgress(progress: 1.0, compressedData: nil))
-                   observer.onCompleted()
-                   return
-               }
+       return Self.compressionStream(image: validImage, targetSizeInKB: targetSizeInKB)
+   }
 
-               var currentProgress: CGFloat = 1.0
-
-               // 循环压缩直到接近目标大小
-               while let currentImageData = imageData, currentImageData.count > targetSizeInBytes && compressionQuality > 0.1 {
-                   compressionQuality -= 0.1
-                   imageData = validImage.jpegData(compressionQuality: compressionQuality)
-                   
-                   // 计算进度
-                   let currentSizeInKB = CGFloat(currentImageData.count) / 1024
-                   currentProgress = min(1.0, currentSizeInKB / CGFloat(targetSizeInKB))
-                   
-                   print("压缩中... 当前压缩比: \(compressionQuality)，当前大小: \(currentSizeInKB) KB，进度: \(currentProgress * 100)%")
-                   
-                   // 发送进度更新
-                   observer.onNext(XYZCompressionProgress(progress: currentProgress, compressedData: nil))
-               }
-
-               // 最终压缩数据处理
-               if let finalImageData = imageData {
-                   print("压缩完成，最终大小: \(finalImageData.count / 1024) KB")
-                   observer.onNext(XYZCompressionProgress(progress: 1.0, compressedData: finalImageData))
-               } else {
-                   print("压缩失败，返回 nil")
-                   observer.onNext(XYZCompressionProgress(progress: 1.0, compressedData: nil))
-               }
-               
+   private nonisolated static func compressionStream(
+       image: UIImage, targetSizeInKB: Int
+   ) -> Observable<XYZCompressionProgress> {
+       Observable<XYZCompressionProgress>.create { observer in
+           let sizeInBytes = targetSizeInKB.multipliedReportingOverflow(by: 1024)
+           guard targetSizeInKB > 0, !sizeInBytes.overflow,
+                 var data = image.jpegData(compressionQuality: 1) else {
+               observer.onNext(XYZCompressionProgress(progress: 1, compressedData: nil))
                observer.onCompleted()
+               return Disposables.create()
            }
-           
-           // 返回 Disposable 以便于释放资源
+
+           for step in (1...9).reversed() where data.count > sizeInBytes.partialValue {
+               guard let compressed = image.jpegData(compressionQuality: CGFloat(step) / 10) else { break }
+               data = compressed
+               observer.onNext(XYZCompressionProgress(progress: CGFloat(10 - step) / 10, compressedData: nil))
+           }
+
+           observer.onNext(XYZCompressionProgress(progress: 1, compressedData: data))
+           observer.onCompleted()
            return Disposables.create()
-       }
+       }.subscribe(on: ConcurrentDispatchQueueScheduler(qos: .userInitiated))
    }
 }
